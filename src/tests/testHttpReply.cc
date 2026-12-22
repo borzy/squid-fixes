@@ -20,10 +20,16 @@ class TestHttpReply : public CPPUNIT_NS::TestFixture
 {
     CPPUNIT_TEST_SUITE(TestHttpReply);
     CPPUNIT_TEST(testSanityCheckFirstLine);
+    CPPUNIT_TEST(testNotModifiedKeepsContentLength);
+    CPPUNIT_TEST(testNotModifiedContentLengthOnly);
+    CPPUNIT_TEST(testNotModifiedAddsNoContentLength);
     CPPUNIT_TEST_SUITE_END();
 
 protected:
     void testSanityCheckFirstLine();
+    void testNotModifiedKeepsContentLength();
+    void testNotModifiedContentLengthOnly();
+    void testNotModifiedAddsNoContentLength();
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION( TestHttpReply );
@@ -218,6 +224,53 @@ TestHttpReply::testSanityCheckFirstLine()
     CPPUNIT_ASSERT_EQUAL(error, Http::scInvalidHeader);
     input.reset();
     error = Http::scNone;
+}
+
+/// \returns a reply with a Server header and, unless contentLength is negative,
+/// a Content-Length header
+static HttpReply::Pointer
+MakeReply(const Http::StatusCode status, const int64_t contentLength, const char *server)
+{
+    const HttpReply::Pointer reply = new HttpReply;
+    reply->sline.set(Http::ProtocolVersion(), status);
+    if (contentLength >= 0)
+        reply->header.putInt64(Http::HdrType::CONTENT_LENGTH, contentLength);
+    reply->header.putStr(Http::HdrType::SERVER, server);
+    reply->hdrCacheInit();
+    return reply;
+}
+
+void
+TestHttpReply::testNotModifiedKeepsContentLength()
+{
+    // some broken servers send Content-Length:0 in their 304 responses
+    const auto stored = MakeReply(Http::scOkay, 1391, "old");
+    const auto reply304 = MakeReply(Http::scNotModified, 0, "new");
+    const auto updated = stored->recreateOnNotModified(*reply304);
+    CPPUNIT_ASSERT(updated);
+    CPPUNIT_ASSERT_EQUAL(std::string("new"), std::string(updated->header.getStr(Http::HdrType::SERVER)));
+    CPPUNIT_ASSERT_EQUAL(int64_t(1391), updated->header.getInt64(Http::HdrType::CONTENT_LENGTH));
+    CPPUNIT_ASSERT_EQUAL(int64_t(1391), updated->content_length);
+}
+
+void
+TestHttpReply::testNotModifiedContentLengthOnly()
+{
+    // any Content-Length is ignored, not just zero
+    const auto stored = MakeReply(Http::scOkay, 1391, "same");
+    const auto reply304 = MakeReply(Http::scNotModified, 777, "same");
+    CPPUNIT_ASSERT(!stored->recreateOnNotModified(*reply304));
+}
+
+void
+TestHttpReply::testNotModifiedAddsNoContentLength()
+{
+    const auto stored = MakeReply(Http::scOkay, -1, "old");
+    const auto reply304 = MakeReply(Http::scNotModified, 0, "new");
+    const auto updated = stored->recreateOnNotModified(*reply304);
+    CPPUNIT_ASSERT(updated);
+    CPPUNIT_ASSERT(!updated->header.has(Http::HdrType::CONTENT_LENGTH));
+    CPPUNIT_ASSERT_EQUAL(int64_t(-1), updated->content_length);
 }
 
 int
